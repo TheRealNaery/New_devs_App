@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Dict, Any, Tuple
+from typing import Dict, Any, List, Tuple
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
@@ -49,6 +49,25 @@ def _summary(property_id: str, tenant_id: str, total, count: int) -> Dict[str, A
         "currency": "USD",
         "count": count or 0,
     }
+
+
+async def list_properties(tenant_id: str) -> List[Dict[str, str]]:
+    """
+    Lists the properties that belong to one tenant.
+    """
+    try:
+        async with await _get_session() as session:
+            rows = (await session.execute(
+                text("SELECT id, name, timezone FROM properties WHERE tenant_id = :tenant_id ORDER BY id"),
+                {"tenant_id": tenant_id},
+            )).all()
+            return [{"id": r.id, "name": r.name, "timezone": r.timezone} for r in rows]
+
+    except RevenueUnavailableError:
+        raise
+    except Exception as e:
+        print(f"Database error listing properties (tenant: {tenant_id}): {e}")
+        raise RevenueUnavailableError(str(e)) from e
 
 
 async def calculate_monthly_revenue(

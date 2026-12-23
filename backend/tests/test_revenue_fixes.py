@@ -129,3 +129,16 @@ def test_sub_cent_amounts_are_summed_before_rounding():
     amounts = [Decimal("333.333"), Decimal("333.333"), Decimal("333.334")]
 
     assert reservations.to_money(sum(amounts)) == Decimal("1000.00")
+
+
+# --- Tenant guard -------------------------------------------------------------
+
+def test_summary_refuses_user_without_tenant():
+    import pytest
+    from fastapi import HTTPException
+    from app.api.v1 import dashboard
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(dashboard.get_dashboard_summary(property_id="prop-001", current_user=_user(None)))
+
+    assert exc.value.status_code == 403
