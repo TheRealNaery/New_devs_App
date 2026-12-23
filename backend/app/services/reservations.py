@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Dict, Any, List, Tuple
+from typing import Dict, Any, List, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
@@ -8,10 +8,15 @@ from sqlalchemy import text
 from app.core.database_pool import db_pool
 
 CENT = Decimal("0.01")
+DEFAULT_CURRENCY = "USD"  # the reservations.currency column default
 
 
 class RevenueUnavailableError(Exception):
     """Raised when revenue cannot be read from the database."""
+
+
+class MixedCurrencyError(Exception):
+    """Raised when one total would add up amounts in different currencies."""
 
 
 def to_money(amount) -> Decimal:
@@ -40,13 +45,21 @@ async def _get_session():
     return db_pool.get_session()
 
 
-def _summary(property_id: str, tenant_id: str, total, count: int) -> Dict[str, Any]:
+def _summarise(property_id: str, tenant_id: str, rows: Sequence[Tuple[str, Any, int]]) -> Dict[str, Any]:
+    """
+    Builds a summary from (currency, total, count) rows, one row per currency.
+    Amounts in different currencies are never added together.
+    """
+    if len(rows) > 1:
+        raise MixedCurrencyError(", ".join(sorted(r[0] for r in rows)))
+
+    currency, total, count = rows[0] if rows else (DEFAULT_CURRENCY, 0, 0)
     return {
         "property_id": property_id,
         "tenant_id": tenant_id,
         # Exact sum (sub-cent precision kept); rounding happens once, when it is displayed.
         "total": str(Decimal(str(total or 0))),
-        "currency": "USD",
+        "currency": currency or DEFAULT_CURRENCY,
         "count": count or 0,
     }
 
@@ -85,18 +98,19 @@ async def calculate_monthly_revenue(
 
             if tz_name is None:
                 # Not this tenant's property: report nothing rather than another tenant's data.
-                return _summary(property_id, tenant_id, 0, 0)
+                return _summarise(property_id, tenant_id, [])
 
             start_date, end_date = month_bounds_utc(year, month, tz_name)
 
-            row = (await session.execute(
+            rows = (await session.execute(
                 text("""
-                    SELECT SUM(total_amount) AS total, COUNT(*) AS reservation_count
+                    SELECT currency, SUM(total_amount) AS total, COUNT(*) AS reservation_count
                     FROM reservations
                     WHERE property_id = :property_id
                     AND tenant_id = :tenant_id
                     AND check_in_date >= :start_date
                     AND check_in_date < :end_date
+                    GROUP BY currency
                 """),
                 {
                     "property_id": property_id,
@@ -104,11 +118,11 @@ async def calculate_monthly_revenue(
                     "start_date": start_date,
                     "end_date": end_date,
                 },
-            )).one()
+            )).all()
 
-            return _summary(property_id, tenant_id, row.total, row.reservation_count)
+            return _summarise(property_id, tenant_id, [tuple(r) for r in rows])
 
-    except RevenueUnavailableError:
+    except (RevenueUnavailableError, MixedCurrencyError):
         raise
     except Exception as e:
         print(f"Database error for {property_id} (tenant: {tenant_id}): {e}")
@@ -123,27 +137,23 @@ async def calculate_total_revenue(property_id: str, tenant_id: str) -> Dict[str,
         async with await _get_session() as session:
             query = text("""
                 SELECT
-                    property_id,
+                    currency,
                     SUM(total_amount) as total_revenue,
                     COUNT(*) as reservation_count
                 FROM reservations
                 WHERE property_id = :property_id AND tenant_id = :tenant_id
-                GROUP BY property_id
+                GROUP BY currency
             """)
 
             result = await session.execute(query, {
                 "property_id": property_id,
                 "tenant_id": tenant_id
             })
-            row = result.fetchone()
 
-            if row:
-                return _summary(property_id, tenant_id, row.total_revenue, row.reservation_count)
+            # No rows means no reservations for this property
+            return _summarise(property_id, tenant_id, [tuple(r) for r in result.all()])
 
-            # No reservations found for this property
-            return _summary(property_id, tenant_id, 0, 0)
-
-    except RevenueUnavailableError:
+    except (RevenueUnavailableError, MixedCurrencyError):
         raise
     except Exception as e:
         # No made-up fallback figures: a wrong number on a finance dashboard is worse than an error.
