@@ -1,7 +1,7 @@
 # Property Revenue Dashboard: debugging notes
 
-Three client reports, five root causes, plus three hardening fixes found on the way. Each fix
-stays inside the existing structure
+Three client reports, five root causes, plus hardening found on the way and clear messages for
+when something is wrong. Each fix stays inside the existing structure
 (`dashboard.py` → `services/cache.py` → `services/reservations.py` → `core/database_pool.py`).
 
 ## Run it
@@ -11,8 +11,9 @@ docker-compose up --build
 # Frontend: http://localhost:3000   API docs: http://localhost:8000/docs
 ```
 
-If you already ran the stack before, reset the database once so the new row-level security
-script (`database/rls.sql`) runs: `docker compose down -v && docker-compose up --build`.
+The database lives in a fresh named volume (`pgdata_rls`), so the schema, seed and row-level
+security scripts run on first start, even on a machine that ran this project before. To start
+again from the seed: `docker compose down -v`.
 
 Log in as `sunset@propertyflow.com` / `client_a_2024` (Sunset Properties) or
 `ocean@propertyflow.com` / `client_b_2024` (Ocean Rentals).
@@ -39,7 +40,9 @@ docker compose exec backend sh -c "pip install -q pytest && python -m pytest tes
 - A user without a tenant fell into a shared `default_tenant` bucket.
 
 **Fixes**
-- Cache key is now `revenue:{tenant_id}:{property_id}` (plus `:{yyyy-mm}` for a month).
+- Cache key is now `revenue:v2:{tenant_id}:{yyyy-mm|all}:{property_id}`. The period comes before
+  the free-text property ID so no ID can collide with a monthly entry, and the version changes
+  whenever the cached shape does.
 - New `GET /api/v1/dashboard/properties` returns only the signed-in tenant's properties; the
   dashboard loads its dropdown from it.
 - No tenant → `403`, never a shared bucket.
@@ -74,8 +77,8 @@ and the frontend rounded it again with `Math.round(x * 100) / 100`. A float cann
 decimal values exactly: `1475.505` is stored as `1475.50499…`, so it shows `1475.50`, not `1475.51`.
 
 **Fix:** `Decimal` end to end. Sum at full precision, round **once** to cents with
-`ROUND_HALF_UP` (`to_money`), and send the amount as a string (`"2250.00"`). The frontend displays
-that value without rounding it again. Summing first matters: `333.333 + 333.333 + 333.334` is
+`ROUND_HALF_UP` (`to_money`), and send the amount as a string (`"2250.00"`). The frontend formats
+that string for display (`formatMoney`) without turning it back into a float. Summing first matters: `333.333 + 333.333 + 333.334` is
 `1000.00`, while rounding each booking first gives `999.99`.
 
 ### 4. Hardening found on the way
@@ -83,9 +86,13 @@ that value without rounding it again. Summing first matters: `333.333 + 333.333 
 - **Unknown users got Sunset's tenant.** `TenantResolver.resolve_tenant_id` ended with
   `return "tenant-a"`, so any authenticated email it did not recognise was treated as Sunset. It
   now returns `None`, and the dashboard answers `403`. The other callers already handle `None`.
-- **Currency was hard-coded to `USD`.** The summary now reports the reservations' own `currency`.
-  If one property's bookings are in more than one currency, the API answers `409` rather than
-  adding EUR to USD.
+  The challenge-mode debug account `candidate@propertyflow.com` (it signs in with any password,
+  and the static `mock-token-123` resolves to it) was mapped to Sunset too; it now has no tenant.
+- **Currency was hard-coded to `USD`.** The summary now reports the reservations' own `currency`,
+  and amounts in different currencies are never added together. The response carries `totals`,
+  one line per currency (`[{"currency": "EUR", "total_revenue": "800.01", ...}, ...]`). With one
+  currency, `total_revenue` and `currency` are filled as before; with several they are `null` and
+  the dashboard lists each currency. A booking with no currency counts as `USD`, the column default.
 - **Row-level security was switched on but did nothing.** `schema.sql` enabled RLS with no
   policies, and the app connected as the `postgres` superuser, which bypasses RLS anyway.
   `database/rls.sql` adds an `app_user` role (not a superuser, no `BYPASSRLS`, `SELECT` only)
@@ -93,6 +100,24 @@ that value without rounding it again. Summing first matters: `333.333 + 333.333 
   `app.tenant_id` for its own transaction (`set_config(..., true)`), so a pooled connection never
   carries one tenant into the next request. With no tenant set, no rows are visible. The
   `WHERE tenant_id = …` filters stay in the code; RLS is the second wall if one is ever forgotten.
+
+### 5. What the client sees when something is wrong
+
+Before, every failure showed the same "Failed to load revenue data", after three retries, even
+when retrying could not help. Now the API client keeps the HTTP status (`ApiError`), does not
+retry `4xx`, and each case gets its own message:
+
+| Case | API | Dashboard |
+|---|---|---|
+| Account has no company | `403` | Blue note: not linked to a company yet, contact support. No retry. |
+| Database down | `503` | Red note: temporarily unavailable, nothing is lost, with a **Try again** button. |
+| Bookings in several currencies | `200` + `totals` | One total per currency and an amber note that they are not added together. |
+| Half-typed month (Firefox/Safari show a text box) | - | Hint to use `YYYY-MM`; the all-time total is shown until then. |
+| Company with no properties | `200 []` | "No properties yet for your company." |
+
+The backend logs each denied (`403`) and failed (`503`) call, and each mixed-currency summary, with
+tenant and property, so support can see who hit what. A slower, older response can no longer
+overwrite the property or month picked since.
 
 ### Also removed
 
@@ -108,6 +133,7 @@ that value without rounding it again. Summing first matters: `333.333 + 333.333 
 | prop-001, March 2024 | Sunset | (not available) | **2250.00 (4)** incl. 1 March in Paris |
 | prop-004 | Sunset | 1776.5 (4), Ocean's figures | 0.00, and not in Sunset's list |
 | prop-002 | Ocean | 4975.5 (4), Sunset's figures | 0.00, and not in Ocean's list |
+| any | `candidate@` debug account | Sunset's figures | `403`, no client data |
 
 ## Proof
 
@@ -117,8 +143,12 @@ that value without rounding it again. Summing first matters: `333.333 + 333.333 
 - `backend/tests/test_rls.py`: runs against the compose database, connected as the app connects.
   It checks that another tenant's rows stay hidden even when a query has no tenant filter. Four of
   its five tests failed against the superuser connection (`1d1dafe68`).
-- All 18 tests pass.
-- Live check against the seeded database, as both clients, after a fresh `docker-compose up --build`.
+- The per-currency, cache-key and debug-account tests were committed failing first (`ddd949144`).
+  The two earlier `409` tests were rewritten into breakdown tests when that behaviour changed.
+- All 21 tests pass.
+- Live check against the seeded database, as both clients, after `docker-compose up --build`. The
+  error states were checked in the browser too: database stopped (`503` and Try again), debug
+  account (`403`), and a temporary EUR booking on `prop-003` (EUR and USD shown apart).
 
 ## Decisions and trade-offs
 
@@ -133,8 +163,11 @@ that value without rounding it again. Summing first matters: `333.333 + 333.333 
 
 ## Not done / next
 
-- **Mixed currencies** are refused (`409`), not converted. Converting needs an exchange rate
-  recorded at booking time, which is a finance decision.
+- **Mixed currencies** are shown side by side, not converted. A single converted total needs an
+  exchange rate recorded at booking time, which is a finance decision.
+- If Redis is down the summary fails with a `500`; it should fall back to the database and log.
+- The challenge-mode debug account and `mock-token-123` still authenticate. They now see no client
+  data, but both should be removed before anything real runs on this code.
 - The `app_user` password is a dev value in `docker-compose.yml`, like the existing `postgres`
   one. In production it belongs in a secret.
 - The frontend still sends an `X-Simulated-Tenant` header. The backend ignores it (correctly), but
