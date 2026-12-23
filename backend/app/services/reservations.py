@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Dict, Any, List, Sequence, Tuple
@@ -38,11 +39,22 @@ def month_bounds_utc(year: int, month: int, tz_name: str) -> Tuple[datetime, dat
     return start_local.astimezone(timezone.utc), end_local.astimezone(timezone.utc)
 
 
-async def _get_session():
+@asynccontextmanager
+async def _tenant_session(tenant_id: str):
+    """
+    A database session scoped to one tenant for row-level security (database/rls.sql).
+    set_config(..., true) lasts for this transaction only, so a pooled connection never
+    carries one tenant's id into another request.
+    """
     await db_pool.initialize()
     if not db_pool.session_factory:
         raise RevenueUnavailableError("Database pool not available")
-    return db_pool.get_session()
+
+    async with db_pool.get_session() as session:
+        await session.execute(
+            text("SELECT set_config('app.tenant_id', :tenant_id, true)"), {"tenant_id": tenant_id}
+        )
+        yield session
 
 
 def _summarise(property_id: str, tenant_id: str, rows: Sequence[Tuple[str, Any, int]]) -> Dict[str, Any]:
@@ -69,7 +81,7 @@ async def list_properties(tenant_id: str) -> List[Dict[str, str]]:
     Lists the properties that belong to one tenant.
     """
     try:
-        async with await _get_session() as session:
+        async with _tenant_session(tenant_id) as session:
             rows = (await session.execute(
                 text("SELECT id, name, timezone FROM properties WHERE tenant_id = :tenant_id ORDER BY id"),
                 {"tenant_id": tenant_id},
@@ -90,7 +102,7 @@ async def calculate_monthly_revenue(
     Calculates revenue for a specific month, in the property's own time zone.
     """
     try:
-        async with await _get_session() as session:
+        async with _tenant_session(tenant_id) as session:
             tz_name = (await session.execute(
                 text("SELECT timezone FROM properties WHERE id = :property_id AND tenant_id = :tenant_id"),
                 {"property_id": property_id, "tenant_id": tenant_id},
@@ -134,7 +146,7 @@ async def calculate_total_revenue(property_id: str, tenant_id: str) -> Dict[str,
     Aggregates revenue from database.
     """
     try:
-        async with await _get_session() as session:
+        async with _tenant_session(tenant_id) as session:
             query = text("""
                 SELECT
                     currency,
