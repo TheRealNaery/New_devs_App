@@ -6,6 +6,8 @@ import os
 # Initialize Redis client (typically configured centrally).
 redis_client = redis.Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"))
 
+CACHE_VERSION = "v2"  # bump when the shape of a cached summary changes
+
 async def get_revenue_summary(
     property_id: str,
     tenant_id: str,
@@ -17,9 +19,10 @@ async def get_revenue_summary(
     """
     # Property IDs are only unique per tenant (prop-001 exists for several clients),
     # so the tenant must be part of the key or one client is served another's figures.
-    cache_key = f"revenue:{tenant_id}:{property_id}"
-    if month and year:
-        cache_key += f":{year:04d}-{month:02d}"
+    # The period comes before the free-text property id so no id can collide with it, and
+    # the version changes whenever the cached shape does.
+    period = f"{year:04d}-{month:02d}" if month and year else "all"
+    cache_key = f"revenue:{CACHE_VERSION}:{tenant_id}:{period}:{property_id}"
 
     # Try to get from cache
     cached = await redis_client.get(cache_key)

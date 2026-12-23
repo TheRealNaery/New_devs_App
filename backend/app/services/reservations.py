@@ -1,7 +1,7 @@
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_HALF_UP
-from typing import Dict, Any, List, Sequence, Tuple
+from typing import Dict, Any, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
@@ -14,10 +14,6 @@ DEFAULT_CURRENCY = "USD"  # the reservations.currency column default
 
 class RevenueUnavailableError(Exception):
     """Raised when revenue cannot be read from the database."""
-
-
-class MixedCurrencyError(Exception):
-    """Raised when one total would add up amounts in different currencies."""
 
 
 def to_money(amount) -> Decimal:
@@ -57,22 +53,39 @@ async def _tenant_session(tenant_id: str):
         yield session
 
 
-def _summarise(property_id: str, tenant_id: str, rows: Sequence[Tuple[str, Any, int]]) -> Dict[str, Any]:
+def _summarise(property_id: str, tenant_id: str, rows: Sequence[Tuple[Optional[str], Any, int]]) -> Dict[str, Any]:
     """
-    Builds a summary from (currency, total, count) rows, one row per currency.
-    Amounts in different currencies are never added together.
-    """
-    if len(rows) > 1:
-        raise MixedCurrencyError(", ".join(sorted(r[0] for r in rows)))
+    Builds a summary from (currency, total, count) rows.
 
-    currency, total, count = rows[0] if rows else (DEFAULT_CURRENCY, 0, 0)
+    Amounts in different currencies are never added together: each currency gets its own
+    entry in "totals", and the single "total"/"currency" are set only when there is one
+    currency (None otherwise). Sums keep sub-cent precision; rounding happens once, for display.
+    """
+    by_currency: Dict[str, List] = {}
+    for currency, total, count in rows:
+        bucket = by_currency.setdefault(currency or DEFAULT_CURRENCY, [Decimal("0"), 0])
+        bucket[0] += Decimal(str(total or 0))
+        bucket[1] += count or 0
+
+    totals = [
+        {"currency": currency, "total": str(total), "count": count}
+        for currency, (total, count) in sorted(by_currency.items())
+    ]
+
+    if len(totals) == 1:
+        total, currency = totals[0]["total"], totals[0]["currency"]
+    elif not totals:
+        total, currency = "0", DEFAULT_CURRENCY
+    else:
+        total, currency = None, None
+
     return {
         "property_id": property_id,
         "tenant_id": tenant_id,
-        # Exact sum (sub-cent precision kept); rounding happens once, when it is displayed.
-        "total": str(Decimal(str(total or 0))),
-        "currency": currency or DEFAULT_CURRENCY,
-        "count": count or 0,
+        "total": total,
+        "currency": currency,
+        "count": sum(t["count"] for t in totals),
+        "totals": totals,
     }
 
 
@@ -116,13 +129,13 @@ async def calculate_monthly_revenue(
 
             rows = (await session.execute(
                 text("""
-                    SELECT currency, SUM(total_amount) AS total, COUNT(*) AS reservation_count
+                    SELECT COALESCE(currency, 'USD') AS currency, SUM(total_amount) AS total, COUNT(*) AS reservation_count
                     FROM reservations
                     WHERE property_id = :property_id
                     AND tenant_id = :tenant_id
                     AND check_in_date >= :start_date
                     AND check_in_date < :end_date
-                    GROUP BY currency
+                    GROUP BY 1
                 """),
                 {
                     "property_id": property_id,
@@ -134,7 +147,7 @@ async def calculate_monthly_revenue(
 
             return _summarise(property_id, tenant_id, [tuple(r) for r in rows])
 
-    except (RevenueUnavailableError, MixedCurrencyError):
+    except RevenueUnavailableError:
         raise
     except Exception as e:
         print(f"Database error for {property_id} (tenant: {tenant_id}): {e}")
@@ -149,12 +162,12 @@ async def calculate_total_revenue(property_id: str, tenant_id: str) -> Dict[str,
         async with _tenant_session(tenant_id) as session:
             query = text("""
                 SELECT
-                    currency,
+                    COALESCE(currency, 'USD') AS currency,
                     SUM(total_amount) as total_revenue,
                     COUNT(*) as reservation_count
                 FROM reservations
                 WHERE property_id = :property_id AND tenant_id = :tenant_id
-                GROUP BY currency
+                GROUP BY 1
             """)
 
             result = await session.execute(query, {
@@ -165,7 +178,7 @@ async def calculate_total_revenue(property_id: str, tenant_id: str) -> Dict[str,
             # No rows means no reservations for this property
             return _summarise(property_id, tenant_id, [tuple(r) for r in result.all()])
 
-    except (RevenueUnavailableError, MixedCurrencyError):
+    except RevenueUnavailableError:
         raise
     except Exception as e:
         # No made-up fallback figures: a wrong number on a finance dashboard is worse than an error.
