@@ -105,7 +105,7 @@ def test_december_bounds_roll_over_the_year():
 def test_dashboard_rounds_money_half_up_without_floats(monkeypatch):
     from app.api.v1 import dashboard
 
-    async def fake_summary(property_id, tenant_id):
+    async def fake_summary(property_id, tenant_id, month=None, year=None):
         return {
             "property_id": property_id,
             "tenant_id": tenant_id,
