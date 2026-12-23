@@ -249,3 +249,32 @@ def test_cache_keys_cannot_collide_across_periods(monkeypatch):
     assert len(fake.store) == 2
     # Versioned, so entries written in an older shape are never read by newer code.
     assert all(key.startswith("revenue:v2:") for key in fake.store)
+
+
+def test_currency_codes_are_normalised_before_grouping():
+    rows = [("usd", Decimal("1.00"), 1), ("USD ", Decimal("2.00"), 1), ("", Decimal("3.00"), 1)]
+
+    summary = reservations._summarise("prop-001", "tenant-a", rows)
+
+    # "usd", "USD " and an empty code are all US dollars: one line, not three.
+    assert summary["currency"] == "USD"
+    assert summary["total"] == "6.00"
+    assert [t["currency"] for t in summary["totals"]] == ["USD"]
+
+
+def test_log_lines_quote_the_property_id(monkeypatch, caplog):
+    import logging
+    from app.api.v1 import dashboard
+
+    async def mixed(property_id, tenant_id, month=None, year=None):
+        return reservations._summarise(
+            property_id, tenant_id, [("EUR", Decimal("1.00"), 1), ("USD", Decimal("1.00"), 1)]
+        )
+
+    monkeypatch.setattr(dashboard, "get_revenue_summary", mixed)
+
+    with caplog.at_level(logging.WARNING, logger="app.api.v1.dashboard"):
+        asyncio.run(dashboard.get_dashboard_summary(property_id="p1\nFAKE: forged", current_user=_user("tenant-a")))
+
+    # A newline in a client-supplied id must not start a forged log line.
+    assert all("\n" not in r.getMessage() for r in caplog.records)
