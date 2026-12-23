@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { RevenueSummary } from "./RevenueSummary";
 import { SecureAPI } from "../lib/secureApi";
+import { describeLoadError, LoadError, LOAD_ERROR_STYLES } from "../lib/dashboardMessages";
 
 interface Property {
   id: string;
@@ -14,7 +15,8 @@ const Dashboard: React.FC = () => {
   const [properties, setProperties] = useState<Property[]>([]);
   const [selectedProperty, setSelectedProperty] = useState('');
   const [period, setPeriod] = useState(''); // "YYYY-MM", empty = all time
-  const [error, setError] = useState('');
+  const [error, setError] = useState<LoadError | null>(null);
+  const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     const fetchProperties = async () => {
@@ -23,15 +25,20 @@ const Dashboard: React.FC = () => {
         setProperties(list);
         setSelectedProperty(list[0]?.id ?? '');
       } catch (err) {
-        setError('Failed to load properties');
+        setError(describeLoadError(err, 'property list'));
         console.error(err);
+      } finally {
+        setLoaded(true);
       }
     };
 
     fetchProperties();
   }, []);
 
-  const [year, month] = period ? period.split('-').map(Number) : [undefined, undefined];
+  // Browsers without a month picker (Firefox, Safari desktop) show a text box: only a full
+  // YYYY-MM counts, so a half-typed value never quietly shows the all-time total.
+  const validPeriod = /^\d{4}-(0[1-9]|1[0-2])$/.test(period);
+  const [year, month] = validPeriod ? period.split('-').map(Number) : [undefined, undefined];
   const selected = properties.find((p) => p.id === selectedProperty);
 
   return (
@@ -47,7 +54,7 @@ const Dashboard: React.FC = () => {
                 <p className="text-sm lg:text-base text-gray-600">
                   Monthly performance insights for your properties
                 </p>
-                {selected && period && (
+                {selected && validPeriod && (
                   <p className="text-xs text-gray-500 mt-1">Month counted in the property's local time ({selected.timezone})</p>
                 )}
               </div>
@@ -59,6 +66,7 @@ const Dashboard: React.FC = () => {
                   <input
                     type="month"
                     value={period}
+                    placeholder="YYYY-MM"
                     onChange={(e) => setPeriod(e.target.value)}
                     className="block w-full sm:w-auto px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring-blue-500 focus:border-blue-500 text-sm"
                   />
@@ -84,7 +92,17 @@ const Dashboard: React.FC = () => {
           </div>
 
           <div className="space-y-6">
-            {error && <div className="p-4 text-red-500 bg-red-50 rounded-lg">{error}</div>}
+            {error && (
+              <div role="alert" className={`p-4 border rounded-md text-sm ${LOAD_ERROR_STYLES[error.kind]}`}>{error.message}</div>
+            )}
+            {loaded && !error && properties.length === 0 && (
+              <div className="p-4 border border-gray-200 rounded-md text-sm text-gray-600">No properties yet for your company.</div>
+            )}
+            {period && !validPeriod && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-md text-sm text-amber-800">
+                Enter the month as YYYY-MM (for example 2024-03). Showing all-time revenue until then.
+              </div>
+            )}
             {selectedProperty && (
               <RevenueSummary propertyId={selectedProperty} month={month} year={year} />
             )}

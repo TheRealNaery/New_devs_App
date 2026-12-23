@@ -1,11 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import { SecureAPI } from '../lib/secureApi';
+import { describeLoadError, formatMoney, LoadError, LOAD_ERROR_STYLES } from '../lib/dashboardMessages';
+
+interface CurrencyTotal {
+    currency: string;
+    total_revenue: string; // exact decimal string, already rounded to cents
+    reservations_count: number;
+}
 
 interface RevenueData {
     property_id: string;
-    total_revenue: string; // exact decimal string from the API, already rounded to cents
-    currency: string;
+    total_revenue: string | null; // null when bookings are in more than one currency
+    currency: string | null;
     reservations_count: number;
+    totals: CurrencyTotal[];
 }
 
 interface RevenueSummaryProps {
@@ -19,14 +27,18 @@ interface RevenueSummaryProps {
 export const RevenueSummary: React.FC<RevenueSummaryProps> = ({ propertyId = 'prop-001', month, year, debugTenant, showRaw }) => {
     const [data, setData] = useState<RevenueData | null>(null);
     const [loading, setLoading] = useState(true);
-    const [error, setError] = useState('');
+    const [error, setError] = useState<LoadError | null>(null);
+    const [attempt, setAttempt] = useState(0);
 
     const activeTenant = debugTenant || 'candidate';
 
     useEffect(() => {
+        // A slower, older response must not overwrite the property or month picked since.
+        let ignore = false;
+
         const fetchRevenue = async () => {
             setLoading(true);
-            setError('');
+            setError(null);
             try {
                 // Use SecureAPI to handle authentication automatically
                 // We pass the simulatedTenant option which SecureAPI will attach as a header
@@ -36,17 +48,21 @@ export const RevenueSummary: React.FC<RevenueSummaryProps> = ({ propertyId = 'pr
                     month,
                     year
                 });
-                setData(response);
+                if (!ignore) setData(response);
             } catch (err) {
-                setError('Failed to load revenue data');
                 console.error(err);
+                if (!ignore) {
+                    setData(null);
+                    setError(describeLoadError(err, 'revenue data'));
+                }
             } finally {
-                setLoading(false);
+                if (!ignore) setLoading(false);
             }
         };
 
         fetchRevenue();
-    }, [propertyId, month, year, activeTenant]);
+        return () => { ignore = true; };
+    }, [propertyId, month, year, activeTenant, attempt]);
 
     if (loading) {
         return (
@@ -63,11 +79,26 @@ export const RevenueSummary: React.FC<RevenueSummaryProps> = ({ propertyId = 'pr
         );
     }
 
-    if (error) return <div className="p-4 text-red-500 bg-red-50 rounded-lg">{error}</div>;
+    if (error) {
+        return (
+            <div role="alert" className={`p-4 border rounded-md flex items-start justify-between gap-4 ${LOAD_ERROR_STYLES[error.kind]}`}>
+                <p className="text-sm">{error.message}</p>
+                {error.retryable && (
+                    <button
+                        type="button"
+                        onClick={() => setAttempt((n) => n + 1)}
+                        className="shrink-0 px-3 py-1.5 text-sm font-medium rounded-md border border-current hover:bg-white/60"
+                    >
+                        Try again
+                    </button>
+                )}
+            </div>
+        );
+    }
     if (!data) return null;
 
-    // The API already rounded to cents (half up, in Decimal); re-rounding a float here lost cents.
-    const displayTotal = Number(data.total_revenue);
+    // Each currency is totalled on its own; amounts in different currencies are never added.
+    const mixedCurrencies = data.totals.length > 1;
 
     return (
         <div className="bg-white rounded-xl shadow-sm border border-gray-200 overflow-hidden hover:shadow-md transition-shadow duration-300">
@@ -81,14 +112,36 @@ export const RevenueSummary: React.FC<RevenueSummaryProps> = ({ propertyId = 'pr
             <div className="p-6">
                 <div className="flex items-center justify-between mb-6">
                     <div>
-                        <h2 className="text-sm font-medium text-gray-500 uppercase tracking-wide">Total Revenue</h2>
-                        <div className="flex items-baseline gap-2 mt-1">
-                            <span className="text-3xl font-bold text-gray-900 tracking-tight">
-                                {data.currency} {displayTotal.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                            </span>
-                        </div>
+                        <h2 className="text-sm font-medium text-gray-500 uppercase tracking-wide">
+                            {mixedCurrencies ? 'Total Revenue by Currency' : 'Total Revenue'}
+                        </h2>
+                        {mixedCurrencies ? (
+                            <ul className="mt-1 space-y-1">
+                                {data.totals.map((t) => (
+                                    <li key={t.currency} className="flex items-baseline gap-3">
+                                        <span className="text-3xl font-bold text-gray-900 tracking-tight">
+                                            {t.currency} {formatMoney(t.total_revenue)}
+                                        </span>
+                                        <span className="text-sm text-gray-400">{t.reservations_count} bookings</span>
+                                    </li>
+                                ))}
+                            </ul>
+                        ) : (
+                            <div className="flex items-baseline gap-2 mt-1">
+                                <span className="text-3xl font-bold text-gray-900 tracking-tight">
+                                    {data.currency} {formatMoney(data.total_revenue ?? '0')}
+                                </span>
+                            </div>
+                        )}
                     </div>
                 </div>
+
+                {mixedCurrencies && (
+                    <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-md text-sm text-amber-800">
+                        Bookings for this property are in more than one currency ({data.totals.map((t) => t.currency).join(', ')}),
+                        so each currency is totalled on its own. They are never added together.
+                    </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-4 pt-4 border-t border-gray-100">
                     <div>
@@ -99,18 +152,6 @@ export const RevenueSummary: React.FC<RevenueSummaryProps> = ({ propertyId = 'pr
                         <p className="text-xs text-gray-500 font-medium uppercase tracking-wider">Reservations</p>
                         <p className="text-sm font-semibold text-gray-700 mt-1">{data.reservations_count} <span className="font-normal text-gray-400">bookings</span></p>
                     </div>
-                </div>
-
-                {/* Precision Warning Area */}
-                <div className="mt-4 h-6">
-                    {data.total_revenue !== displayTotal.toFixed(2) && showRaw && (
-                        <div className="flex items-center text-xs text-amber-600 bg-amber-50 px-2 py-1 rounded">
-                            <svg className="h-4 w-4 mr-1.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
-                            </svg>
-                            Precision Mismatch Detected
-                        </div>
-                    )}
                 </div>
             </div>
         </div>
