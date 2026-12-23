@@ -42,8 +42,9 @@ services:
       - ./database/schema.sql:/docker-entrypoint-initdb.d/1-schema.sql
       - ./database/seed.sql:/docker-entrypoint-initdb.d/2-seed.sql
       - ./database/rls.sql:/docker-entrypoint-initdb.d/3-rls.sql
-      # Ephemeral storage for easy reset (comment out to persist)
-      # - pgdata:/var/lib/postgresql/data
+      # A fresh named volume, so the init scripts above (including rls.sql) always run once,
+      # even on a machine that already has this project's old database; reset with `down -v`.
+      - pgdata_rls:/var/lib/postgresql/data
 
   redis:
     image: redis:alpine
@@ -52,3 +53,4 @@ services:
 
 volumes:
   pgdata:
+  pgdata_rls:
