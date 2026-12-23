@@ -74,6 +74,11 @@ decimal values exactly: `1475.505` is stored as `1475.50499…`, so it shows `14
 that value without rounding it again. Summing first matters: `333.333 + 333.333 + 333.334` is
 `1000.00`, while rounding each booking first gives `999.99`.
 
+### Also removed
+
+- A hard-coded "↑ 12%" trend badge on the revenue card (commented in the code as a fake trend
+  indicator). A finance dashboard should not show a figure nothing computes.
+
 ## Before / after (API, `GET /dashboard/summary`)
 
 | Property | Client | Before | After |
