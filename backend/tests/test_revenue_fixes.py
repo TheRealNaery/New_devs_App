@@ -142,3 +142,55 @@ def test_summary_refuses_user_without_tenant():
         asyncio.run(dashboard.get_dashboard_summary(property_id="prop-001", current_user=_user(None)))
 
     assert exc.value.status_code == 403
+
+
+# --- Unknown users must not inherit a client's tenant -----------------------
+
+def test_unknown_email_resolves_to_no_tenant():
+    from app.core.tenant_resolver import TenantResolver
+
+    tenant = asyncio.run(TenantResolver.resolve_tenant_id(user_id="u-1", user_email="stranger@example.com"))
+
+    assert tenant is None
+
+
+def test_known_clients_keep_their_tenant():
+    from app.core.tenant_resolver import TenantResolver
+
+    assert asyncio.run(TenantResolver.resolve_tenant_id(user_id="a", user_email="sunset@propertyflow.com")) == "tenant-a"
+    assert asyncio.run(TenantResolver.resolve_tenant_id(user_id="b", user_email="ocean@propertyflow.com")) == "tenant-b"
+
+
+# --- Currency: report the bookings' own currency, never sum across currencies -
+
+def test_summary_reports_the_reservations_currency():
+    summary = reservations._summarise("prop-001", "tenant-a", [("EUR", Decimal("10.500"), 2)])
+
+    assert summary["currency"] == "EUR"
+    assert summary["total"] == "10.500"
+    assert summary["count"] == 2
+
+
+def test_mixed_currencies_are_not_summed():
+    import pytest
+
+    rows = [("EUR", Decimal("100.00"), 1), ("USD", Decimal("100.00"), 1)]
+
+    with pytest.raises(reservations.MixedCurrencyError):
+        reservations._summarise("prop-001", "tenant-a", rows)
+
+
+def test_dashboard_answers_409_for_mixed_currencies(monkeypatch):
+    import pytest
+    from fastapi import HTTPException
+    from app.api.v1 import dashboard
+
+    async def mixed(property_id, tenant_id, month=None, year=None):
+        raise reservations.MixedCurrencyError("EUR, USD")
+
+    monkeypatch.setattr(dashboard, "get_revenue_summary", mixed)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(dashboard.get_dashboard_summary(property_id="prop-001", current_user=_user("tenant-a")))
+
+    assert exc.value.status_code == 409
