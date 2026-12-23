@@ -43,6 +43,19 @@ export class TenantIsolationError extends Error {
   }
 }
 
+/** A non-2xx API response, with its HTTP status and the server's `detail` message. */
+export class ApiError extends Error {
+  status: number;
+  detail: string;
+
+  constructor(message: string, status: number, detail: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
 export class SecureAPIClient {
   private static instance: SecureAPIClient;
   private backendUrl: string;
@@ -698,7 +711,7 @@ export class SecureAPIClient {
           }
 
           const msg = detail || bodyText || `${response.status} ${response.statusText}`;
-          throw new Error(`API request failed: ${msg}`);
+          throw new ApiError(`API request failed: ${msg}`, response.status, detail || bodyText);
         }
 
         // Handle response parsing based on content type and status
@@ -752,8 +765,8 @@ export class SecureAPIClient {
           this.pendingRequests.delete(requestKey);
         }
 
-        // Don't retry on specific errors
-        if (error instanceof TenantIsolationError) {
+        // Don't retry on specific errors; a 4xx answer will not change on retry
+        if (error instanceof TenantIsolationError || (error instanceof ApiError && error.status < 500)) {
           throw error;
         }
 
