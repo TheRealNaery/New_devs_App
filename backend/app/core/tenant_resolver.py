@@ -85,8 +85,8 @@ class TenantResolver:
             return "tenant-a"
         if user_email == "ocean@propertyflow.com":
             return "tenant-b"
-        if user_email == "candidate@propertyflow.com":
-            return "tenant-a"
+        # candidate@propertyflow.com is a challenge-mode debug account: it logs in with any
+        # password and the static "mock-token-123" resolves to it, so it gets no client's tenant.
             
         # No default tenant: falling back to "tenant-a" gave every unknown user Sunset's data.
         # Callers treat None as "no tenant" and deny tenant-scoped data.
