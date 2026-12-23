@@ -122,7 +122,7 @@ export const RevenueSummary: React.FC<RevenueSummaryProps> = ({ propertyId = 'pr
                                         <span className="text-3xl font-bold text-gray-900 tracking-tight">
                                             {t.currency} {formatMoney(t.total_revenue)}
                                         </span>
-                                        <span className="text-sm text-gray-400">{t.reservations_count} bookings</span>
+                                        <span className="text-sm text-gray-400">{t.reservations_count} {t.reservations_count === 1 ? 'booking' : 'bookings'}</span>
                                     </li>
                                 ))}
                             </ul>
