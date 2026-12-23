@@ -29,7 +29,9 @@ export function describeLoadError(err: unknown, what: string): LoadError {
     };
   }
   if (err instanceof ApiError) {
-    return { kind: 'other', message: `Could not load ${what}: ${err.detail || err.message}`, retryable: false };
+    // FastAPI validation errors (422) carry a list, not a sentence, in `detail`.
+    const reason = typeof err.detail === 'string' && err.detail ? err.detail : 'the request was not valid';
+    return { kind: 'other', message: `Could not load ${what}: ${reason}`, retryable: false };
   }
   if (err instanceof Error && err.message.includes('Authentication failed')) {
     return { kind: 'other', message: 'Your session has expired. Please sign in again.', retryable: false };

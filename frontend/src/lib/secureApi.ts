@@ -765,8 +765,12 @@ export class SecureAPIClient {
           this.pendingRequests.delete(requestKey);
         }
 
-        // Don't retry on specific errors; a 4xx answer will not change on retry
-        if (error instanceof TenantIsolationError || (error instanceof ApiError && error.status < 500)) {
+        // Don't retry on specific errors; a 4xx answer will not change on retry, except a
+        // timeout (408) or rate limit (429)
+        if (
+          error instanceof TenantIsolationError ||
+          (error instanceof ApiError && error.status < 500 && error.status !== 408 && error.status !== 429)
+        ) {
           throw error;
         }
 

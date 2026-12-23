@@ -17,9 +17,11 @@ const Dashboard: React.FC = () => {
   const [period, setPeriod] = useState(''); // "YYYY-MM", empty = all time
   const [error, setError] = useState<LoadError | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     const fetchProperties = async () => {
+      setError(null);
       try {
         const list = await SecureAPI.getDashboardProperties();
         setProperties(list);
@@ -33,11 +35,13 @@ const Dashboard: React.FC = () => {
     };
 
     fetchProperties();
-  }, []);
+  }, [attempt]);
 
   // Browsers without a month picker (Firefox, Safari desktop) show a text box: only a full
-  // YYYY-MM counts, so a half-typed value never quietly shows the all-time total.
-  const validPeriod = /^\d{4}-(0[1-9]|1[0-2])$/.test(period);
+  // YYYY-MM in the years the API accepts (2000-2100) counts, so a half-typed value never
+  // quietly shows the all-time total or an error.
+  const periodYear = Number(period.slice(0, 4));
+  const validPeriod = /^\d{4}-(0[1-9]|1[0-2])$/.test(period) && periodYear >= 2000 && periodYear <= 2100;
   const [year, month] = validPeriod ? period.split('-').map(Number) : [undefined, undefined];
   const selected = properties.find((p) => p.id === selectedProperty);
 
@@ -93,14 +97,25 @@ const Dashboard: React.FC = () => {
 
           <div className="space-y-6">
             {error && (
-              <div role="alert" className={`p-4 border rounded-md text-sm ${LOAD_ERROR_STYLES[error.kind]}`}>{error.message}</div>
+              <div role="alert" className={`p-4 border rounded-md flex items-start justify-between gap-4 ${LOAD_ERROR_STYLES[error.kind]}`}>
+                <p className="text-sm">{error.message}</p>
+                {error.retryable && (
+                  <button
+                    type="button"
+                    onClick={() => setAttempt((n) => n + 1)}
+                    className="shrink-0 px-3 py-1.5 text-sm font-medium rounded-md border border-current hover:bg-white/60"
+                  >
+                    Try again
+                  </button>
+                )}
+              </div>
             )}
             {loaded && !error && properties.length === 0 && (
               <div className="p-4 border border-gray-200 rounded-md text-sm text-gray-600">No properties yet for your company.</div>
             )}
             {period && !validPeriod && (
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-md text-sm text-amber-800">
-                Enter the month as YYYY-MM (for example 2024-03). Showing all-time revenue until then.
+                Enter a month between 2000-01 and 2100-12 as YYYY-MM (for example 2024-03). Showing all-time revenue until then.
               </div>
             )}
             {selectedProperty && (
