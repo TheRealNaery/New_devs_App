@@ -161,7 +161,15 @@ def test_known_clients_keep_their_tenant():
     assert asyncio.run(TenantResolver.resolve_tenant_id(user_id="b", user_email="ocean@propertyflow.com")) == "tenant-b"
 
 
-# --- Currency: report the bookings' own currency, never sum across currencies -
+def test_candidate_debug_account_has_no_tenant():
+    # The challenge-mode candidate account logs in with any password and the static
+    # "mock-token-123" resolves to it; neither may see a client's data.
+    from app.core.tenant_resolver import TenantResolver
+
+    assert asyncio.run(TenantResolver.resolve_tenant_id(user_id="c", user_email="candidate@propertyflow.com")) is None
+
+
+# --- Currency: one total per currency, never summed across currencies --------
 
 def test_summary_reports_the_reservations_currency():
     summary = reservations._summarise("prop-001", "tenant-a", [("EUR", Decimal("10.500"), 2)])
@@ -169,28 +177,75 @@ def test_summary_reports_the_reservations_currency():
     assert summary["currency"] == "EUR"
     assert summary["total"] == "10.500"
     assert summary["count"] == 2
+    assert summary["totals"] == [{"currency": "EUR", "total": "10.500", "count": 2}]
 
 
-def test_mixed_currencies_are_not_summed():
-    import pytest
+def test_mixed_currencies_are_reported_separately():
+    rows = [("USD", Decimal("100.00"), 1), ("EUR", Decimal("250.005"), 2)]
 
-    rows = [("EUR", Decimal("100.00"), 1), ("USD", Decimal("100.00"), 1)]
+    summary = reservations._summarise("prop-001", "tenant-a", rows)
 
-    with pytest.raises(reservations.MixedCurrencyError):
-        reservations._summarise("prop-001", "tenant-a", rows)
+    # No single total: EUR and USD are never added together.
+    assert summary["total"] is None
+    assert summary["currency"] is None
+    assert summary["count"] == 3
+    assert summary["totals"] == [
+        {"currency": "EUR", "total": "250.005", "count": 2},
+        {"currency": "USD", "total": "100.00", "count": 1},
+    ]
 
 
-def test_dashboard_answers_409_for_mixed_currencies(monkeypatch):
-    import pytest
-    from fastapi import HTTPException
+def test_missing_currency_counts_as_the_default():
+    rows = [(None, Decimal("5.00"), 1), ("USD", Decimal("10.00"), 2)]
+
+    summary = reservations._summarise("prop-001", "tenant-a", rows)
+
+    assert summary["currency"] == "USD"
+    assert summary["total"] == "15.00"
+    assert summary["count"] == 3
+
+
+def test_dashboard_returns_per_currency_breakdown(monkeypatch):
     from app.api.v1 import dashboard
 
     async def mixed(property_id, tenant_id, month=None, year=None):
-        raise reservations.MixedCurrencyError("EUR, USD")
+        return reservations._summarise(
+            property_id, tenant_id, [("EUR", Decimal("250.005"), 2), ("USD", Decimal("100.00"), 1)]
+        )
 
     monkeypatch.setattr(dashboard, "get_revenue_summary", mixed)
 
-    with pytest.raises(HTTPException) as exc:
-        asyncio.run(dashboard.get_dashboard_summary(property_id="prop-001", current_user=_user("tenant-a")))
+    result = asyncio.run(dashboard.get_dashboard_summary(property_id="prop-001", current_user=_user("tenant-a")))
 
-    assert exc.value.status_code == 409
+    assert result["total_revenue"] is None
+    assert result["currency"] is None
+    assert result["reservations_count"] == 3
+    assert result["totals"] == [
+        {"currency": "EUR", "total_revenue": "250.01", "reservations_count": 2},
+        {"currency": "USD", "total_revenue": "100.00", "reservations_count": 1},
+    ]
+
+
+# --- Cache keys ---------------------------------------------------------------
+
+def test_cache_keys_cannot_collide_across_periods(monkeypatch):
+    fake = FakeRedis()
+    monkeypatch.setattr(cache_module, "redis_client", fake)
+
+    async def fake_total(property_id, tenant_id):
+        return reservations._summarise(property_id, tenant_id, [("USD", Decimal("1.00"), 1)])
+
+    async def fake_month(property_id, tenant_id, month, year):
+        return reservations._summarise(property_id, tenant_id, [("USD", Decimal("2.00"), 1)])
+
+    monkeypatch.setattr(reservations, "calculate_total_revenue", fake_total)
+    monkeypatch.setattr(reservations, "calculate_monthly_revenue", fake_month)
+
+    # A crafted property id must not land on the key of a real monthly entry.
+    asyncio.run(cache_module.get_revenue_summary("prop-001:2024-03", "tenant-a"))
+    march = asyncio.run(cache_module.get_revenue_summary("prop-001", "tenant-a", 3, 2024))
+
+    assert march["total"] == "2.00"
+    assert len(fake.store) == 2
+    # Versioned, so entries written in an older shape are never read by newer code.
+    assert all(key.startswith("revenue:v2:") for key in fake.store)
