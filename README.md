@@ -92,7 +92,8 @@ that string for display (`formatMoney`) without turning it back into a float. Su
   and amounts in different currencies are never added together. The response carries `totals`,
   one line per currency (`[{"currency": "EUR", "total_revenue": "800.01", ...}, ...]`). With one
   currency, `total_revenue` and `currency` are filled as before; with several they are `null` and
-  the dashboard lists each currency. A booking with no currency counts as `USD`, the column default.
+  the dashboard lists each currency. A booking with no currency counts as `USD`, the column
+  default, and codes are compared without case or spaces (`usd`, `USD ` and `USD` are one line).
 - **Row-level security was switched on but did nothing.** `schema.sql` enabled RLS with no
   policies, and the app connected as the `postgres` superuser, which bypasses RLS anyway.
   `database/rls.sql` adds an `app_user` role (not a superuser, no `BYPASSRLS`, `SELECT` only)
@@ -112,11 +113,13 @@ retry `4xx`, and each case gets its own message:
 | Account has no company | `403` | Blue note: not linked to a company yet, contact support. No retry. |
 | Database down | `503` | Red note: temporarily unavailable, nothing is lost, with a **Try again** button. |
 | Bookings in several currencies | `200` + `totals` | One total per currency and an amber note that they are not added together. |
-| Half-typed month (Firefox/Safari show a text box) | - | Hint to use `YYYY-MM`; the all-time total is shown until then. |
+| Half-typed or out-of-range month (Firefox/Safari show a text box) | - | Hint to use `YYYY-MM` between 2000 and 2100; the all-time total is shown until then. |
 | Company with no properties | `200 []` | "No properties yet for your company." |
 
 The backend logs each denied (`403`) and failed (`503`) call, and each mixed-currency summary, with
-tenant and property, so support can see who hit what. A slower, older response can no longer
+tenant and property (quoted, so a crafted ID cannot forge a log line), so support can see who hit
+what. A failed property list also offers Try again; timeouts (`408`) and rate limits (`429`) are
+still retried. A slower, older response can no longer
 overwrite the property or month picked since.
 
 ### Also removed
@@ -145,7 +148,7 @@ overwrite the property or month picked since.
   its five tests failed against the superuser connection (`1d1dafe68`).
 - The per-currency, cache-key and debug-account tests were committed failing first (`ddd949144`).
   The two earlier `409` tests were rewritten into breakdown tests when that behaviour changed.
-- All 21 tests pass.
+- All 23 tests pass.
 - Live check against the seeded database, as both clients, after `docker-compose up --build`. The
   error states were checked in the browser too: database stopped (`503` and Try again), debug
   account (`403`), and a temporary EUR booking on `prop-003` (EUR and USD shown apart).
@@ -169,7 +172,8 @@ overwrite the property or month picked since.
 - The challenge-mode debug account and `mock-token-123` still authenticate. They now see no client
   data, but both should be removed before anything real runs on this code.
 - The `app_user` password is a dev value in `docker-compose.yml`, like the existing `postgres`
-  one. In production it belongs in a secret.
+  one, and so is the JWT signing key (`SECRET_KEY=debug_challenge_secret`): anyone with this
+  repository can sign a valid token. In production both belong in a secret.
 - The frontend still sends an `X-Simulated-Tenant` header. The backend ignores it (correctly), but
   it should be removed so nobody ever trusts it.
 - Invalidate the revenue cache when a reservation changes; today it can be up to 5 minutes stale.
