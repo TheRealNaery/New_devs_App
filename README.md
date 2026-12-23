@@ -1,6 +1,7 @@
 # Property Revenue Dashboard: debugging notes
 
-Three client reports, five root causes. Each fix stays inside the existing structure
+Three client reports, five root causes, plus three hardening fixes found on the way. Each fix
+stays inside the existing structure
 (`dashboard.py` → `services/cache.py` → `services/reservations.py` → `core/database_pool.py`).
 
 ## Run it
@@ -9,6 +10,9 @@ Three client reports, five root causes. Each fix stays inside the existing struc
 docker-compose up --build
 # Frontend: http://localhost:3000   API docs: http://localhost:8000/docs
 ```
+
+If you already ran the stack before, reset the database once so the new row-level security
+script (`database/rls.sql`) runs: `docker compose down -v && docker-compose up --build`.
 
 Log in as `sunset@propertyflow.com` / `client_a_2024` (Sunset Properties) or
 `ocean@propertyflow.com` / `client_b_2024` (Ocean Rentals).
@@ -74,6 +78,22 @@ decimal values exactly: `1475.505` is stored as `1475.50499…`, so it shows `14
 that value without rounding it again. Summing first matters: `333.333 + 333.333 + 333.334` is
 `1000.00`, while rounding each booking first gives `999.99`.
 
+### 4. Hardening found on the way
+
+- **Unknown users got Sunset's tenant.** `TenantResolver.resolve_tenant_id` ended with
+  `return "tenant-a"`, so any authenticated email it did not recognise was treated as Sunset. It
+  now returns `None`, and the dashboard answers `403`. The other callers already handle `None`.
+- **Currency was hard-coded to `USD`.** The summary now reports the reservations' own `currency`.
+  If one property's bookings are in more than one currency, the API answers `409` rather than
+  adding EUR to USD.
+- **Row-level security was switched on but did nothing.** `schema.sql` enabled RLS with no
+  policies, and the app connected as the `postgres` superuser, which bypasses RLS anyway.
+  `database/rls.sql` adds an `app_user` role (not a superuser, no `BYPASSRLS`, `SELECT` only)
+  and a `tenant_isolation` policy on `properties` and `reservations`. Each request sets
+  `app.tenant_id` for its own transaction (`set_config(..., true)`), so a pooled connection never
+  carries one tenant into the next request. With no tenant set, no rows are visible. The
+  `WHERE tenant_id = …` filters stay in the code; RLS is the second wall if one is ever forgotten.
+
 ### Also removed
 
 - A hard-coded "↑ 12%" trend badge on the revenue card (commented in the code as a fake trend
@@ -92,8 +112,12 @@ that value without rounding it again. Summing first matters: `333.333 + 333.333 
 ## Proof
 
 - `backend/tests/test_revenue_fixes.py`: tests for each root cause. Seven were committed failing
-  first (commit `313783d2b`), each for the reason above. The tenant-guard test came with its fix.
-  All eight pass now.
+  first (commit `313783d2b`), each for the reason above, and the tenant and currency tests the
+  same way (`ab42848d0`). The tenant-guard test came with its fix.
+- `backend/tests/test_rls.py`: runs against the compose database, connected as the app connects.
+  It checks that another tenant's rows stay hidden even when a query has no tenant filter. Four of
+  its five tests failed against the superuser connection (`1d1dafe68`).
+- All 18 tests pass.
 - Live check against the seeded database, as both clients, after a fresh `docker-compose up --build`.
 
 ## Decisions and trade-offs
@@ -109,12 +133,10 @@ that value without rounding it again. Summing first matters: `333.333 + 333.333 
 
 ## Not done / next
 
-- **Currency.** The summary is hard-coded to `USD`, but reservations have a `currency` column.
-  Mixed currencies would be summed together. Next: group by currency, or convert at a recorded rate.
-- **`TenantResolver.resolve_tenant_id` falls back to `tenant-a`** for any unknown email. It should
-  deny instead. I left it, since other endpoints depend on it, but it is the next privacy fix.
-- **RLS** is enabled in `schema.sql` with no policies, and the app connects as the superuser, so it
-  is bypassed. Next: real policies, with `SET app.tenant_id` per request as defence in depth.
+- **Mixed currencies** are refused (`409`), not converted. Converting needs an exchange rate
+  recorded at booking time, which is a finance decision.
+- The `app_user` password is a dev value in `docker-compose.yml`, like the existing `postgres`
+  one. In production it belongs in a secret.
 - The frontend still sends an `X-Simulated-Tenant` header. The backend ignores it (correctly), but
   it should be removed so nobody ever trusts it.
 - Invalidate the revenue cache when a reservation changes; today it can be up to 5 minutes stale.
