@@ -14,7 +14,7 @@ def _require_tenant(current_user: AuthenticatedUser) -> str:
     # No shared "default" tenant: a user without a tenant must not see anyone's data.
     tenant_id = getattr(current_user, "tenant_id", None)
     if not tenant_id:
-        logger.warning(f"DASHBOARD: denied {getattr(current_user, 'email', '?')}: no tenant on the account")
+        logger.warning(f"DASHBOARD: denied {getattr(current_user, 'email', '?')!r}: no tenant on the account")
         raise HTTPException(status_code=403, detail="No tenant associated with this account")
     return tenant_id
 
@@ -28,7 +28,7 @@ async def get_dashboard_properties(
     try:
         return await list_properties(tenant_id)
     except RevenueUnavailableError as e:
-        logger.error(f"DASHBOARD: property list unavailable (tenant={tenant_id}): {e}")
+        logger.error(f"DASHBOARD: property list unavailable (tenant={tenant_id!r}): {e}")
         raise HTTPException(status_code=503, detail="Property list is temporarily unavailable")
 
 
@@ -48,7 +48,7 @@ async def get_dashboard_summary(
     try:
         revenue_data = await get_revenue_summary(property_id, tenant_id, month, year)
     except RevenueUnavailableError as e:
-        logger.error(f"DASHBOARD: revenue unavailable (tenant={tenant_id}, property={property_id}): {e}")
+        logger.error(f"DASHBOARD: revenue unavailable (tenant={tenant_id!r}, property={property_id!r}): {e}")
         raise HTTPException(status_code=503, detail="Revenue data is temporarily unavailable")
 
     # Money stays Decimal until it is sent, as a string rounded once to cents ("1475.51").
@@ -64,7 +64,8 @@ async def get_dashboard_summary(
     ]
     if len(totals) > 1:
         logger.warning(
-            f"DASHBOARD: mixed currencies for tenant={tenant_id}, property={property_id}: "
+            # !r quotes client-supplied values, so a newline in them cannot forge a log line.
+            f"DASHBOARD: mixed currencies for tenant={tenant_id!r}, property={property_id!r}: "
             f"{', '.join(t['currency'] for t in totals)}; shown per currency"
         )
 

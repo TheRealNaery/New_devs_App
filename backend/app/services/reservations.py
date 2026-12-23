@@ -63,7 +63,9 @@ def _summarise(property_id: str, tenant_id: str, rows: Sequence[Tuple[Optional[s
     """
     by_currency: Dict[str, List] = {}
     for currency, total, count in rows:
-        bucket = by_currency.setdefault(currency or DEFAULT_CURRENCY, [Decimal("0"), 0])
+        # "usd", "USD " and an empty code are the same currency as "USD".
+        code = (currency or "").strip().upper() or DEFAULT_CURRENCY
+        bucket = by_currency.setdefault(code, [Decimal("0"), 0])
         bucket[0] += Decimal(str(total or 0))
         bucket[1] += count or 0
 
